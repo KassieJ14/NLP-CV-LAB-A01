@@ -704,6 +704,10 @@
   const note = (txt) => `<div class="showcase-note">${sparkle(18, "lilac")}<span>${txt}</span></div>`;
   const SHOWCASES = {
     8: () => `${note("Showcase: these are the recorded results from my Colab run. The notebook uses MediaPipe's face landmarker model file, so it is shown here rather than run live.")}
+      <section style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start" class="q12-grid">
+        <figure style="margin:0"><div class="media light"><img src="/static/showcase/q08_haar.png" alt="Astronaut photo with the face outlined in blue and both eyes outlined in green"></div><figcaption class="fig-cap">Haar cascades: one face box (blue), then two eye boxes (green) searched only inside it.</figcaption></figure>
+        <figure style="margin:0"><div class="media light"><img src="/static/showcase/q08_landmarks.png" alt="Astronaut photo with the MediaPipe face mesh drawn over the face"></div><figcaption class="fig-cap">MediaPipe Face Landmarker: all 478 points, with eyes (green), irises (magenta), lips (red) and nose tip (yellow) highlighted.</figcaption></figure>
+      </section>
       <section class="playground">
         <div class="panel"><div class="panel-title">${heart(22)} eye aspect ratio</div>
           <svg viewBox="0 0 420 220" role="img" aria-label="Diagram of the six eye landmarks used for the eye aspect ratio">
@@ -729,7 +733,7 @@
       const tl = [0.68, 0.57, 0.66, 0.75, 0.74, 0.75, 0.55, 0.61, 0.46];
       const top5 = [["eating spaghetti", 0.792], ["walking the dog", 0.001], ["front raises", 0.001], ["pull ups", 0.001], ["squat", 0.001]];
       return `${note("Showcase: VideoMAE reads hundreds of frames per clip, which is slow on a laptop CPU, so these are the recorded results from my Colab run on the 10-second sample clip (300 frames at 30 fps).")}
-        <figure style="margin:0"><div class="media light"><img src="/static/showcase/q09_frames.png" alt="Sixteen frames sampled evenly from the clip"></div><figcaption class="fig-cap">The 16 evenly spaced frames VideoMAE sees for the whole clip.</figcaption></figure>
+        <figure style="margin:0"><div class="frame-grid">${Array.from({ length: 16 }, (_, k) => { const t = Math.floor(k * 299 / 15) / 30; return `<div class="frame"><img src="/static/showcase/q09/f${String(k + 1).padStart(2, "0")}.jpg" alt="Frame ${k + 1} of 16, at ${t.toFixed(1)} seconds" loading="lazy"><span class="frame-t mono">${k + 1} · ${t.toFixed(1)}s</span></div>`; }).join("")}</div><figcaption class="fig-cap">The 16 evenly spaced frames VideoMAE sees for the whole clip, with the time each one is taken from.</figcaption></figure>
         <section class="playground">
           <div class="panel"><div class="panel-title">${heart(22)} whole clip, top 5</div><div class="bars">${top5.map(([l, p], i) => bar(l, p, i === 0)).join("")}</div>
             <p class="muted" style="font-size:13.5px">Out of 400 Kinetics actions, the model puts 79% on the right one, and nothing else gets more than 0.1%.</p></div>
@@ -752,14 +756,16 @@
     12: () => {
       const head = ["Dataset", "Input Modality", "# Tables", "Cell Topology", "Cell Content", "Cell Location", "Row & Column Location", "Canonical Structure"];
       const rows = [["TableBank", "Image", "145K"], ["SciTSR [3]", "PDF*", "1SK!"], ["PubTabNet [22, .23]", "Image", "510Kt!"], ["FinTabNet", "PDF*", "113K"], ["PubTables-IM (ours)!", "PDF*", "948K"]];
+      // ✓ marks in the original table (columns 3–7); OCR returned these cells empty
+      const ticks = [[1, 0, 0, 0, 0], [1, 1, 0, 0, 0], [1, 1, 1, 0, 0], [1, 1, 1, 0, 0], [1, 1, 1, 1, 1]];
       return `${note("Showcase: this needs two Table Transformer models plus EasyOCR, so here is the run from my notebook on a page from the PubTables-1M paper.")}
         <section style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:20px;align-items:start" class="q12-grid">
           <figure style="margin:0"><div class="media light"><img src="/static/showcase/q12_detection.png" alt="Page with the detected table outlined"></div><figcaption class="fig-cap">Step 1: the detection model finds 1 table (score 1.00) at (202, 211, 1120, 385).</figcaption></figure>
           <figure style="margin:0"><div class="media light"><img src="/static/showcase/q12_structure.png" alt="Cropped table with rows and columns outlined"></div><figcaption class="fig-cap">Step 2: the structure model finds 6 rows and 8 columns in the cropped table.</figcaption></figure>
         </section>
         <section style="display:flex;flex-direction:column;gap:10px"><h2 style="font-size:22px">Step 3: the extracted CSV</h2>
-          <div class="table-wrap"><table class="tbl csv"><thead><tr>${head.map((x) => `<th>${esc(x)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${head.map((_, i) => { const v = r[i] || ""; const bad = v.endsWith("!"); return `<td class="${bad ? "err-cell" : ""}">${esc(bad ? v.slice(0, -1) : v)}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>
-          <p class="muted" style="font-size:13.5px">Highlighted cells are OCR slips: <b>1SK</b> should be 15K, <b>510Kt</b> is 510K plus a footnote dagger, and <b>PubTables-IM</b> is PubTables-1M. The tick-mark columns come out empty because EasyOCR reads letters and digits, not ✓ symbols. The grid itself (6 × 8) is exactly right.</p></section>`;
+          <div class="table-wrap"><table class="tbl csv"><thead><tr>${head.map((x) => `<th>${esc(x)}</th>`).join("")}</tr></thead><tbody>${rows.map((r, ri) => `<tr>${head.map((_, i) => { if (i >= 3 && ticks[ri][i - 3]) return `<td><span class="missed-tick" title="✓ in the original table, missed by OCR">✓</span></td>`; const v = r[i] || ""; const bad = v.endsWith("!"); return `<td class="${bad ? "err-cell" : ""}">${esc(bad ? v.slice(0, -1) : v)}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>
+          <p class="muted" style="font-size:13.5px">Highlighted cells are OCR slips: <b>1SK</b> should be 15K, <b>510Kt</b> is 510K plus a footnote dagger, and <b>PubTables-IM</b> is PubTables-1M. Faint dashed <span class="missed-tick">✓</span> marks are ticks in the original table that OCR returned as empty cells, because EasyOCR reads letters and digits, not ✓ symbols. The grid itself (6 × 8) is exactly right.</p></section>`;
     },
     13: () => `${note("Showcase: this needs EasyOCR's detection and recognition models, so here is my notebook run on a French sign I drew in code.")}
       <figure style="margin:0"><div class="media"><img src="/static/showcase/q13_before_after.png" alt="French sign on the left and the translated sign on the right"></div><figcaption class="fig-cap">Left: the sign I generated. Right: the same sign with each detected line replaced by its English translation.</figcaption></figure>

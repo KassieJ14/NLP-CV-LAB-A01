@@ -387,6 +387,7 @@ mark { background: rgba(255, 95, 168, .35); color: #fff; border-radius: 5px; pad
 .csv td { padding: 9px 12px; border-top: 1px solid var(--line); color: var(--tx2); white-space: nowrap; }
 .csv td.err-cell { color: var(--amber); }
 .csv td:empty::after { content: "·"; color: #5C4478; }
+.missed-tick { display: inline-block; min-width: 22px; padding: 0 5px; line-height: 18px; text-align: center; color: var(--mut); opacity: .55; border: 1px dashed var(--line2); border-radius: 5px; font-size: 12px; cursor: help; }
 
 /* Q6 training */
 .train-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
@@ -438,3 +439,10 @@ mark { background: rgba(255, 95, 168, .35); color: #fff; border-radius: 5px; pad
   .toc-right { grid-column: 2; }
   .toc-num { width: 44px; height: 44px; }
 }
+
+/* Q9 sampled frames: full frames in a grid, never cropped */
+.frame-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 760px; margin: 0 auto; }
+.frame-grid .frame { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.frame-grid img { display: block; width: 100%; height: auto; object-fit: contain; border-radius: 6px; border: 1px solid var(--line); }
+.frame-grid .frame-t { font-size: 11px; color: var(--mut); }
+@media (max-width: 700px) { .frame-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
