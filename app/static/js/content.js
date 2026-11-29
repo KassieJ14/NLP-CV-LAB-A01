@@ -1,5 +1,4 @@
-/* Everything the site says lives here, so wording can be changed without touching the app code.
-   Fill in the [BRACKETED] placeholders before submitting. */
+/* Everything the site says lives here, so wording can be changed without touching the app code. */
 
 window.SITE = {
   student: {
@@ -7,7 +6,7 @@ window.SITE = {
     reg: "ZDA23B021",
     course: "Z3008",
     date: "29 November 2026",
-    repo: "[REPO URL]",
+    repo: "https://github.com/KassieJ14/NLP-CV-LAB-A01",
   },
 
   categories: [

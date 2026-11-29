@@ -12,23 +12,24 @@ Fifteen NLP and computer-vision tasks built with **PyTorch** and **Hugging Face*
 
 ## Run the demo
 
-You need **Python 3.9 or newer** and an internet connection the first time.
+**You need:** Python 3.9+, Git, about 10 GB of free disk space (PyTorch + models), and internet on first run.
 
 ```bash
-git clone [REPO URL]
-cd nlp-cv-lab
-python start.py
+git clone https://github.com/KassieJ14/NLP-CV-LAB-A01.git
+cd NLP-CV-LAB-A01
+python start.py          # Windows: py start.py if "python" isn't found
 ```
 
-That one command:
+The first run sets up a virtual environment in `.venv` and installs the requirements (a few minutes, mostly PyTorch). After that it starts in seconds. The site opens at **http://127.0.0.1:7860**. Press **Ctrl+C** in the terminal to stop it.
 
-1. creates a virtual environment in `.venv` (first run only),
-2. installs the requirements (first run only; a few minutes, mostly PyTorch),
-3. starts the local server and opens the website in your browser.
+**Models** (about 6.7 GB in total) are not bundled. Either:
 
-Press **Ctrl+C** in the terminal to stop it. On Windows use `py start.py` if `python` isn't found.
+- click **Download all** on the home page and keep browsing while they download in the background (progress shows in the sidebar, and a pop-up tells you when each one is ready), or
+- just open a question and press **Run**; its model downloads then, behind a loading screen.
 
-Models are **not** downloaded up front. Each one downloads the first time you run its question (a loading screen shows progress), then it's cached by Hugging Face for next time. A GPU is used automatically if PyTorch can see one; everything also works on CPU.
+They're cached after the first download. A GPU is used automatically if PyTorch can see one; everything also works on CPU.
+
+**Just want to look around?** `python start.py --mock` runs the whole site without downloading any model (placeholder answers).
 
 ### Options
 
@@ -36,8 +37,8 @@ Models are **not** downloaded up front. Each one downloads the first time you ru
 |---|---|
 | `--port 8000` | use another port (the next free one is picked if it's taken) |
 | `--no-browser` | don't open the browser automatically |
-| `--mock` | click through the site without downloading any model (placeholder answers) |
-| `--no-venv` | install into / run with your current Python instead of `.venv` |
+| `--mock` | no model downloads, placeholder answers |
+| `--no-venv` | use your current Python instead of `.venv` |
 | `--skip-install` | skip the requirements check |
 | `--reinstall` | force the requirements to be installed again |
 
@@ -81,7 +82,7 @@ start.py          one-command launcher
 requirements.txt
 app/              web server, model code and the website
   server.py       API + static files (Starlette)
-  registry.py     lazy model loading with progress
+  registry.py     model downloads (incl. background queue) and lazy loading
   loaders.py      how each model is loaded
   tasks.py        the model code behind each interactive question
   q6_train.py     in-app fine-tuning for Q6
