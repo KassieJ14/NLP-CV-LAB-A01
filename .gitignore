@@ -1,0 +1,8 @@
+.venv/
+models/
+__pycache__/
+*.pyc
+.nlpcv-installed
+.DS_Store
+Thumbs.db
+.ipynb_checkpoints/

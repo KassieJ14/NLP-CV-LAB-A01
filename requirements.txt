@@ -1,0 +1,21 @@
+# Deep learning
+torch>=2.6
+transformers>=4.46
+accelerate>=0.26
+datasets>=2.19
+huggingface_hub>=0.23
+sentencepiece
+sacremoses
+protobuf
+
+# Images and metrics
+numpy
+pillow
+opencv-python-headless
+scikit-image
+scikit-learn
+
+# Web server
+starlette>=0.37
+uvicorn>=0.29
+python-multipart
