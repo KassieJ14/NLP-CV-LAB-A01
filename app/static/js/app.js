@@ -56,6 +56,8 @@
     const r = await api("/api/status").catch(() => null);
     STATUS = r && r.ok ? r.body : null;
     paintStatus();
+    paintDownloads();
+    noticeFinished();
     statusListeners.forEach((f) => { try { f(STATUS); } catch (_) { /* ignore */ } });
     return STATUS;
   }
@@ -145,6 +147,217 @@
     return true;
   }
 
+
+  // ------------------------------------------------------------------ background downloads
+  // Models can be fetched to disk while the visitor browses. The server runs one
+  // download at a time; the page polls /api/status faster while any are active.
+  const fmtMB = (mb) => (mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : Math.round(mb) + " MB");
+  const DL = () => (STATUS?.downloads || []);
+  const dlRemote = () => DL().filter((d) => !d.local);
+  const dlActive = () => DL().filter((d) => d.state === "queued" || d.state === "downloading");
+  const dlMissing = () => dlRemote().filter((d) => !d.cached && d.state !== "queued" && d.state !== "downloading");
+  const qTag = (n) => `Q${pad(n)}`;
+
+  // keeps a live element in sync with STATUS until it leaves the page
+  const pageBound = new Set();     // listeners owned by the current page, dropped on navigation
+  function live(box, paint) {
+    statusListeners.add(paint); pageBound.add(paint); paint(STATUS);
+    return box;
+  }
+
+  async function queueDownloads(keys) {
+    if (!keys.length) return;
+    const r = await api("/api/downloads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys }) });
+    if (STATUS && r.ok) STATUS.downloads = r.body.downloads;
+    trayOpen = true;
+    paintDownloads();
+    statusListeners.forEach((f) => { try { f(STATUS); } catch (_) { /* ignore */ } });
+    pollSoon();
+  }
+  async function cancelDownload(key) {
+    const r = await api("/api/downloads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cancel: key }) });
+    if (STATUS && r.ok) STATUS.downloads = r.body.downloads;
+    paintDownloads();
+    statusListeners.forEach((f) => { try { f(STATUS); } catch (_) { /* ignore */ } });
+  }
+
+  const dlState = (d) => {
+    if (d.local) return d.cached ? `<span class="chip mint dl-chip">trained</span>` : `<span class="chip amber dl-chip">train on Q06</span>`;
+    if (d.state === "done") return `<span class="chip mint dl-chip">${sparkle(11)} downloaded</span>`;
+    if (d.state === "downloading") return `<span class="dl-pct mono">${pct(d.progress)}</span>`;
+    if (d.state === "queued") return `<span class="chip dl-chip">queued</span>`;
+    if (d.state === "error") return `<span class="chip dl-chip dl-bad" title="${esc(d.error || "")}">failed</span>`;
+    return "";
+  };
+  const dlBar = (d) => d.state === "downloading" || d.state === "queued"
+    ? `<div class="progress dl-progress"><div style="width:${pct(Math.max(0.02, d.state === "queued" ? 0 : d.progress), 1)}"></div></div>` : "";
+
+  // ---------- the chooser window
+  let dlModal = null;
+  function openDownloads() {
+    if (dlModal) return;
+    const picked = new Set(dlMissing().map((d) => d.key));
+    dlModal = el(`<div class="overlay" role="dialog" aria-modal="true" aria-labelledby="dl-title">
+      <div class="dl-card">
+        <div class="dl-head"><div><span class="kicker" style="font-size:22px">${sparkle(15)} grab them while you browse</span>
+          <h2 id="dl-title">Download models in the background</h2></div>
+          <button class="dl-x" type="button" aria-label="Close" data-close>&times;</button></div>
+        <p class="muted" style="font-size:14px">Tick the ones you want and keep looking around. They download one after another to your disk (not into memory), and you'll get a little pop-up as each one finishes. Progress shows in the sidebar and the tray at the bottom right.</p>
+        <div class="dl-list" data-list></div>
+        <div class="dl-foot"><label class="dl-all"><input type="checkbox" data-all> Select everything not downloaded yet</label>
+          <span class="muted" data-sum></span>
+          <button class="btn btn-pink" type="button" data-go>Download selected</button></div>
+      </div></div>`);
+    const list = dlModal.querySelector("[data-list]"), go = dlModal.querySelector("[data-go]"), sum = dlModal.querySelector("[data-sum]"), all = dlModal.querySelector("[data-all]");
+    const close = () => { statusListeners.delete(paint); document.removeEventListener("keydown", onKey); dlModal?.remove(); dlModal = null; };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const paint = () => {
+      const rows = DL();
+      rows.forEach((d) => { if (d.cached || d.state === "queued" || d.state === "downloading") picked.delete(d.key); });
+      list.innerHTML = rows.map((d) => {
+        const can = !d.local && !d.cached && d.state !== "queued" && d.state !== "downloading";
+        return `<label class="dl-row ${can ? "" : "off"}">
+          <input type="checkbox" data-key="${d.key}" ${picked.has(d.key) ? "checked" : ""} ${can ? "" : "disabled"}>
+          <span class="dl-main"><span class="dl-name">${esc(d.label)}</span>
+            <span class="dl-sub">${d.local ? "my own model, trained on the Q06 page" : fmtMB(d.mb)} · used by ${d.qs.map((n) => `<a href="#/q/${n}" data-close>${qTag(n)} ${esc(Q[n].title)}</a>`).join(", ")}</span>
+            ${dlBar(d)}${d.state === "error" ? `<span class="dl-sub dl-bad">${esc(d.error || "Download failed")}. Tick it to try again.</span>` : ""}</span>
+          <span class="dl-state">${dlState(d)}${d.state === "queued" ? `<button class="dl-cancel" type="button" data-cancel="${d.key}">remove</button>` : ""}</span></label>`;
+      }).join("");
+      const missing = dlMissing();
+      const mb = missing.filter((d) => picked.has(d.key)).reduce((a, d) => a + d.mb, 0);
+      sum.textContent = picked.size ? `${picked.size} selected · about ${fmtMB(mb)}` : missing.length ? "nothing selected" : "everything is downloaded or on its way";
+      go.disabled = !picked.size;
+      all.checked = missing.length > 0 && missing.every((d) => picked.has(d.key));
+      all.disabled = !missing.length;
+    };
+    list.addEventListener("change", (e) => { const k = e.target.dataset.key; if (!k) return; e.target.checked ? picked.add(k) : picked.delete(k); paint(); });
+    list.addEventListener("click", (e) => { const c = e.target.closest("[data-cancel]"); if (c) { e.preventDefault(); cancelDownload(c.dataset.cancel); } });
+    all.addEventListener("change", () => { dlMissing().forEach((d) => (all.checked ? picked.add(d.key) : picked.delete(d.key))); paint(); });
+    go.addEventListener("click", async () => { const keys = [...picked]; picked.clear(); go.disabled = true; await queueDownloads(keys); paint(); });
+    dlModal.addEventListener("click", (e) => { if (e.target === dlModal || e.target.closest("[data-close]")) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.append(dlModal);
+    statusListeners.add(paint); paint();
+    go.focus();
+  }
+
+  // ---------- big recommendation card (home + contents)
+  function dlCallout() {
+    const box = el(`<section class="dl-callout"></section>`);
+    return live(box, () => {
+      if (!STATUS) { box.hidden = true; return; }
+      box.hidden = false;
+      const remote = dlRemote(), missing = dlMissing(), active = dlActive();
+      const doneN = remote.filter((d) => d.cached).length;
+      const mb = missing.reduce((a, d) => a + d.mb, 0);
+      if (!missing.length && !active.length) {
+        box.className = "dl-callout done";
+        box.innerHTML = `<div class="dl-callout-text"><span class="chip mint">${sparkle(12)} all set</span><span>All ${remote.length} models are downloaded, so every interactive question starts in seconds.</span></div>`;
+        return;
+      }
+      box.className = "dl-callout";
+      const act = active.length ? `<div class="dl-callout-live">${active.map((d) => `<div class="dl-mini"><span>${esc(d.label)}</span><span class="mono">${d.state === "queued" ? "queued" : pct(d.progress)}</span>${dlBar(d)}</div>`).join("")}</div>` : "";
+      box.innerHTML = `
+        <div class="dl-callout-icon">${heart(34)}</div>
+        <div class="dl-callout-body">
+          <span class="kicker" style="font-size:24px">${sparkle(16)} psst, a little tip</span>
+          <h2>Download the models while you look around</h2>
+          <p>The interactive questions use ${remote.length} pretrained models. The first time you run one it has to download, which can take a few minutes. Start them now in the background and they'll be ready by the time you get there. ${doneN ? `<b>${doneN} of ${remote.length}</b> already downloaded.` : ""}</p>
+          ${act}
+          <div class="actions">${missing.length ? `<button class="btn btn-pink" type="button" data-all>${icon("upload", 16)} Download all ${missing.length} (${fmtMB(mb)})</button>` : ""}
+            <button class="btn btn-ghost" type="button" data-pick>Choose which ones</button></div>
+          <span class="muted" style="font-size:12.5px">Saved to your disk only; each model loads into memory when you open its question.</span>
+        </div>`;
+      box.querySelector("[data-all]")?.addEventListener("click", () => queueDownloads(missing.map((d) => d.key)));
+      box.querySelector("[data-pick]").addEventListener("click", openDownloads);
+    });
+  }
+
+  // ---------- sidebar block + floating tray
+  let trayOpen = false;
+  function paintDownloads() {
+    const side = document.getElementById("side-dl");
+    const active = dlActive(), missing = dlMissing(), remote = dlRemote();
+    const failed = remote.filter((d) => d.state === "error");
+    if (side) {
+      if (!STATUS) side.innerHTML = "";
+      else if (active.length) {
+        side.innerHTML = `<div class="side-dl-head"><span>${icon("upload", 14)} Downloading ${active.length}</span><button type="button" data-open>manage</button></div>
+          ${active.map((d) => `<div class="dl-mini"><span>${esc(d.label)}</span><span class="mono">${d.state === "queued" ? "queued" : pct(d.progress)}</span>${dlBar(d)}</div>`).join("")}`;
+      } else if (missing.length) {
+        side.innerHTML = `<button class="side-dl-btn" type="button" data-open>${icon("upload", 15)}<span><b>Download models</b><br><span class="muted">${remote.length - missing.length} of ${remote.length} ready · do it in the background</span></span></button>`;
+      } else {
+        side.innerHTML = `<div class="side-dl-done">${sparkle(12)} All ${remote.length} models downloaded</div>`;
+      }
+      if (failed.length && !active.length) side.insertAdjacentHTML("beforeend", `<div class="dl-sub dl-bad" style="margin-top:6px">${failed.length} download${failed.length > 1 ? "s" : ""} failed. Open manage to retry.</div>`);
+      side.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", openDownloads));
+    }
+
+    let tray = document.getElementById("dl-tray");
+    if (!active.length) { tray?.remove(); return; }
+    if (!tray) { tray = el(`<div class="dl-tray" id="dl-tray" aria-live="polite"></div>`); document.body.append(tray); }
+    const cur = active.find((d) => d.state === "downloading");
+    const overall = active.reduce((a, d) => a + (d.state === "downloading" ? d.progress : 0) * d.mb, 0) / active.reduce((a, d) => a + d.mb, 0);
+    tray.classList.toggle("open", trayOpen);
+    tray.innerHTML = `<button class="dl-tray-pill" type="button" aria-expanded="${trayOpen}"><span class="spin-ring"></span>
+        <span>Downloading ${active.length} model${active.length > 1 ? "s" : ""}${cur ? ` · ${esc(cur.label)} ${pct(cur.progress)}` : ""}</span>
+        <span class="chev">${icon("chev", 14)}</span></button>
+      ${trayOpen ? `<div class="dl-tray-body">${active.map((d) => `<div class="dl-mini"><span>${esc(d.label)}</span><span class="mono">${d.state === "queued" ? "queued" : pct(d.progress)}</span>${dlBar(d)}</div>`).join("")}
+        <div class="dl-tray-foot"><span class="muted">${pct(overall)} of ${fmtMB(active.reduce((a, d) => a + d.mb, 0))}</span><button class="btn btn-ghost btn-sm" type="button" data-open>Manage downloads</button></div></div>` : ""}`;
+    tray.querySelector(".dl-tray-pill").addEventListener("click", () => { trayOpen = !trayOpen; paintDownloads(); });
+    tray.querySelector("[data-open]")?.addEventListener("click", openDownloads);
+  }
+
+  // ---------- "finished!" pop-ups
+  let prevDl = null;
+  function noticeFinished() {
+    const now = {};
+    DL().forEach((d) => { now[d.key] = d.state; });
+    if (prevDl) {
+      DL().forEach((d) => {
+        if (d.state === "done" && (prevDl[d.key] === "downloading" || prevDl[d.key] === "queued")) toastDone(d);
+        if (d.state === "error" && prevDl[d.key] === "downloading") toast(`<b>${esc(d.label)}</b> didn't download.<div class="dl-sub dl-bad">${esc(d.error || "")}</div>`, [["Retry", () => queueDownloads([d.key])]]);
+      });
+    }
+    prevDl = now;
+  }
+  function toastDone(d) {
+    const here = +(location.hash.match(/^#\/q\/(\d+)/) || [])[1];
+    const cachedKeys = new Set(DL().filter((x) => x.cached).map((x) => x.key));
+    const qs = d.qs.map((n) => {
+      const need = STATUS?.questions?.[n]?.needs || [];
+      const waiting = need.filter((m) => !cachedKeys.has(m.key) && m.key !== d.key);
+      return { n, waiting };
+    });
+    const ready = qs.filter((q) => !q.waiting.length);
+    const notes = qs.filter((q) => q.waiting.length).map((q) => `${qTag(q.n)} still needs ${q.waiting.map((m) => esc(m.label)).join(" + ")}.`);
+    const btns = ready.filter((q) => q.n !== here).map((q) => [`Go to ${qTag(q.n)} · ${Q[q.n].title}`, () => { location.hash = `#/q/${q.n}`; }]);
+    const hereNote = ready.some((q) => q.n === here) ? "That's the question you're on, so it's ready to run." : "";
+    toast(`<b>${esc(d.label)}</b> has finished downloading!
+      <div class="muted" style="font-size:13px;margin-top:2px">${[ready.length ? `Ready to try: ${ready.map((q) => qTag(q.n)).join(", ")}.` : "", hereNote, ...notes].filter(Boolean).join(" ")}</div>`, btns);
+  }
+  function toast(html, buttons = []) {
+    let stack = document.getElementById("toasts");
+    if (!stack) { stack = el(`<div class="toasts" id="toasts" aria-live="polite"></div>`); document.body.append(stack); }
+    const t = el(`<div class="toast" role="status"><span class="toast-ic">${heart(20)}</span><div class="toast-body"><div>${html}</div><div class="toast-btns"></div></div><button class="dl-x" type="button" aria-label="Dismiss">&times;</button></div>`);
+    const bx = t.querySelector(".toast-btns");
+    const close = () => { t.classList.add("bye"); setTimeout(() => t.remove(), 250); };
+    buttons.forEach(([label, fn], i) => { const b = el(`<button class="btn ${i ? "btn-ghost" : "btn-pink"} btn-sm" type="button">${esc(label)}</button>`); b.addEventListener("click", () => { fn(); close(); }); bx.append(b); });
+    if (!buttons.length) bx.remove();
+    t.querySelector(".dl-x").addEventListener("click", close);
+    stack.append(t);
+    if (!buttons.length) setTimeout(close, 9000);
+  }
+
+  // poll quickly while anything is downloading, slowly otherwise
+  let pollTimer = null;
+  function pollSoon() { clearTimeout(pollTimer); pollTimer = setTimeout(pollLoop, 900); }
+  async function pollLoop() {
+    await refreshStatus();
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(pollLoop, dlActive().length ? 1000 : 5000);
+  }
+
   // ------------------------------------------------------------------ shell
   function buildShell() {
     const nav = [["", "Home", "home"], ["contents", "Contents", "list"], ["about", "About Assignment 01", "info"], ["models", "Models & references", "book"]];
@@ -162,6 +375,7 @@
         <span><span class="brand-name">nlp · cv lab</span><br><span class="brand-sub">Assignment 01 · 15 questions</span></span></a>
       <nav class="nav" aria-label="Main">${nav.map(([h, l, i]) => `<a class="nav-link" href="#/${h}" data-route="${h}">${icon(i, 18)}${l}</a>`).join("")}</nav>
       <div><p class="nav-label">categories</p>${cats}</div>
+      <div class="side-dl" id="side-dl"></div>
       <div class="side-status" id="side-status"></div>`;
     side.querySelectorAll(".cat-btn").forEach((b) => b.addEventListener("click", () => {
       const open = b.getAttribute("aria-expanded") !== "true";
@@ -201,6 +415,7 @@
         <div class="actions"><a class="btn btn-pink" href="#/contents">Explore the questions ${icon("arrow", 17)}</a><a class="btn btn-ghost" href="#/about">About Assignment 01</a></div>
         <span class="hero-ribbon">xoxo, ${esc(S.student.name)}</span>
       </section>
+      <div data-dl-callout></div>
       <section style="display:flex;flex-direction:column;gap:18px">
         <div class="section-head"><span class="kicker">${sparkle(16)} five little worlds</span><h2>Browse by category</h2></div>
         <div class="cat-grid">${cards}</div>
@@ -232,6 +447,7 @@
       <header class="q-head"><span class="kicker">${sparkle(16)} table of contents</span><h1>All fifteen questions</h1>
         <p class="lead">Interactive pages run the model on your input. Showcase pages replay the results of my Colab runs, for the tasks that are too heavy to run live or are best shown with a fixed example.</p>
         <div class="chips">${kindChip("interactive")} <span class="muted" style="align-self:center;font-size:13px">try it yourself</span> &nbsp; ${kindChip("showcase")} <span class="muted" style="align-self:center;font-size:13px">results from my run</span></div></header>
+      <div data-dl-callout></div>
       ${blocks}${footer()}</div>`;
   }
   const kindChip = (k) => k === "interactive" ? `<span class="chip pink">${heart(12)} Interactive</span>` : `<span class="chip lilac">${sparkle(12, "lilac")} Showcase</span>`;
@@ -581,11 +797,24 @@
       const q = st?.questions?.[n];
       if (!q) { box.innerHTML = `<span>Checking the server…</span>`; return; }
       if (!q.needs.length) { box.className = "model-banner ready"; box.innerHTML = `<span>${sparkle(14)} <b>No model to download.</b> This one is pure OpenCV and runs instantly.</span>`; return; }
-      const mb = q.needs.filter((m) => !m.loaded).reduce((a, m) => a + m.mb, 0);
       if (q.ready) { box.className = "model-banner ready"; box.innerHTML = `<span><span class="chip mint" style="height:24px">ready</span> &nbsp;<b>${q.needs.map((m) => esc(m.label)).join(" + ")}</b> is loaded and waiting.</span>`; }
       else if (q.need_training) { box.className = "model-banner"; box.innerHTML = `<span><span class="chip amber" style="height:24px">needs training</span> &nbsp;Train the model below first; it takes a few minutes on a laptop.</span>`; }
-      else { box.className = "model-banner"; box.innerHTML = `<span><b>${q.needs.map((m) => esc(m.label)).join(" + ")}</b> will download the first time you run (about ${mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb + " MB"}), then it's cached.</span><button class="btn btn-ghost btn-sm" type="button">Load it now</button>`;
-        box.querySelector("button").addEventListener("click", () => ensureReady(n).catch((e) => alertErr(e))); }
+      else {
+        const names = q.needs.map((m) => esc(m.label)).join(" + ");
+        const going = q.needs.map((m) => DL().find((d) => d.key === m.key)).filter((d) => d && (d.state === "queued" || d.state === "downloading"));
+        const missing = q.needs.filter((m) => !m.cached && !m.loaded);
+        const missMb = missing.reduce((a, m) => a + m.mb, 0);
+        box.className = "model-banner";
+        if (going.length) {
+          const p = going.reduce((a, d) => a + (d.state === "downloading" ? d.progress : 0) * d.mb, 0) / going.reduce((a, d) => a + d.mb, 0);
+          box.innerHTML = `<span style="flex:1;min-width:240px"><b>${names}</b> is downloading in the background (${pct(p)}). Keep browsing if you like; you'll get a pop-up when it's done.<span class="progress dl-progress" style="display:block;margin-top:8px"><span style="display:block;height:100%;width:${pct(Math.max(0.02, p), 1)}"></span></span></span><button class="btn btn-ghost btn-sm" type="button" data-load>Wait here and load it</button>`;
+        } else if (!missing.length) {
+          box.innerHTML = `<span><span class="chip mint" style="height:24px">downloaded</span> &nbsp;<b>${names}</b> is on disk and loads into memory in a few seconds when you run.</span><button class="btn btn-ghost btn-sm" type="button" data-load>Load it now</button>`;
+        } else {
+          box.innerHTML = `<span><b>${missing.map((m) => esc(m.label)).join(" + ")}</b> will download the first time you run (about ${fmtMB(missMb)}), then it's cached.${missing.length < q.needs.length ? ` The rest is already downloaded.` : ""}</span><span style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" type="button" data-bg>${icon("upload", 14)} Download in the background</button><button class="btn btn-ghost btn-sm" type="button" data-load>Load it now</button></span>`;
+          box.querySelector("[data-bg]").addEventListener("click", () => queueDownloads(missing.map((m) => m.key)));
+        }
+        box.querySelector("[data-load]").addEventListener("click", () => ensureReady(n).catch((e) => alertErr(e))); }
       box.dataset.mounted = "1";
     };
     statusListeners.add(paint); paint(STATUS);
@@ -812,13 +1041,14 @@
       markNav(r, 0);
       document.title = { "": "NLP & CV Lab", contents: "Contents · NLP & CV Lab", about: "About · NLP & CV Lab", models: "Models & references · NLP & CV Lab" }[r];
     }
+    pageBound.forEach((f) => statusListeners.delete(f)); pageBound.clear();
     app.innerHTML = "";
     if (typeof page === "string") app.innerHTML = page; else app.append(page);
+    app.querySelectorAll("[data-dl-callout]").forEach((p) => p.replaceWith(dlCallout()));
     window.scrollTo(0, 0);
   }
 
   buildShell();
   window.addEventListener("hashchange", route);
-  refreshStatus().then(route);
-  setInterval(refreshStatus, 5000);
+  refreshStatus().then(() => { route(); pollTimer = setTimeout(pollLoop, dlActive().length ? 1000 : 5000); });
 })();

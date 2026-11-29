@@ -50,6 +50,19 @@ async def api_prepare(request):
     return JSONResponse(registry.job_status(q))
 
 
+async def api_downloads(request):
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except json.JSONDecodeError:
+            body = {}
+        if body.get("cancel"):
+            return JSONResponse({"downloads": registry.cancel_download(str(body["cancel"]))})
+        keys = [k for k in body.get("keys", []) if isinstance(k, str)]
+        return JSONResponse({"downloads": registry.queue_downloads(keys)})
+    return JSONResponse({"downloads": registry.downloads()})
+
+
 def _locked_run(q, fields, img):
     with _run_lock:
         return runner.run(q, fields, img)
@@ -130,6 +143,7 @@ routes = [
     Route("/api/status", api_status),
     Route("/api/prepare/{q}", api_prepare, methods=["GET", "POST"]),
     Route("/api/run/{q}", api_run, methods=["POST"]),
+    Route("/api/downloads", api_downloads, methods=["GET", "POST"]),
     Route("/api/q6/train", api_train, methods=["GET", "POST"]),
     Route("/files/notebooks/{name}", _file_route("notebooks", {".ipynb"})),
     Route("/files/algorithms/{name}", _file_route("algorithms", {".pdf"})),

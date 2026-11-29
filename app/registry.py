@@ -91,12 +91,13 @@ def status():
     for q, keys in NEEDS.items():
         qs[q] = {
             "ready": ready(q),
-            "needs": [{"key": k, "label": MODELS[k]["label"], "mb": MODELS[k]["mb"], "loaded": is_loaded(k)} for k in keys],
+            "needs": [{"key": k, "label": MODELS[k]["label"], "mb": MODELS[k]["mb"], "loaded": is_loaded(k),
+                       "cached": is_cached(k)} for k in keys],
             "need_training": q == 6 and not q6_trained(),
         }
     return {"device": device_name(), "mock": config.MOCK,
             "loaded": [{"key": k, "label": MODELS[k]["label"]} for k in loaded],
-            "questions": qs, "jobs": jobs}
+            "questions": qs, "jobs": jobs, "downloads": downloads()}
 
 
 # ---------------------------------------------------------------- access
@@ -241,13 +242,15 @@ def _real_prepare(job):
             for i, key in enumerate(missing):
                 meta = MODELS[key]
                 base = i / n
-                for repo in meta["repos"]:
+                for repo in ([] if is_cached(key) else meta["repos"]):
                     job.stage = f"Downloading {meta['label']}"
                     job.detail = f"about {meta['mb']} MB, only the first time" if meta["mb"] else ""
 
                     def frac(f, base=base):
                         job.progress = base + 0.85 * f / n
                     _download(repo, frac)
+                if meta["repos"]:
+                    _mark_downloaded(key)
                 job.stage = f"Loading {meta['label']} into memory"
                 job.detail = ""
                 job.progress = base + 0.88 / n
@@ -269,11 +272,14 @@ def _mock_prepare(job):
         n = max(1, len(missing))
         for i, key in enumerate(missing):
             meta = MODELS[key]
-            job.stage = f"Downloading {meta['label']}"
-            job.detail = f"about {meta['mb']} MB, only the first time"
-            for s in range(20):
-                job.progress = (i + 0.85 * s / 20) / n
-                time.sleep(0.1)
+            if key not in _mock_cached:
+                job.stage = f"Downloading {meta['label']}"
+                job.detail = f"about {meta['mb']} MB, only the first time"
+                for s in range(20):
+                    job.progress = (i + 0.85 * s / 20) / n
+                    time.sleep(0.1)
+                if meta["repos"]:
+                    _mock_cached.add(key)
             job.stage = f"Loading {meta['label']} into memory"
             job.detail = ""
             time.sleep(0.5)
@@ -286,3 +292,158 @@ def _mock_prepare(job):
 
 def set_mock_trained():
     _mock_trained["done"] = True
+
+
+# ---------------------------------------------------------------- background downloads
+# These only put model files on disk (the normal Hugging Face cache); they never
+# load anything into memory, so several can be queued while someone browses.
+# One download runs at a time and the rest wait in the queue.
+_MARKER = config.MODELS_DIR / "downloaded.json"
+_mock_cached = set()
+_dl = {}                         # key -> {"state", "progress", "error", "finished"}
+_dl_queue = []
+_dl_lock = threading.Lock()
+_dl_worker = {"alive": False}
+
+
+def _read_marker():
+    import json
+    try:
+        return set(json.loads(_MARKER.read_text(encoding="utf-8")))
+    except Exception:
+        return set()
+
+
+def _mark_downloaded(key):
+    import json
+    try:
+        done = _read_marker() | {key}
+        _MARKER.parent.mkdir(parents=True, exist_ok=True)
+        _MARKER.write_text(json.dumps(sorted(done)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _repo_on_disk(repo):
+    """Best guess for models downloaded before the marker file existed:
+    a snapshot with a config, complete weights and no half-finished blobs."""
+    import json
+    try:
+        from huggingface_hub import constants
+    except Exception:
+        return False
+    base = Path(constants.HF_HUB_CACHE) / ("models--" + repo.replace("/", "--"))
+    snaps, blobs = base / "snapshots", base / "blobs"
+    if not snaps.exists():
+        return False
+    if blobs.exists() and any(p.suffix == ".incomplete" for p in blobs.iterdir()):
+        return False
+    for snap in snaps.iterdir():
+        names = {p.name for p in snap.iterdir()} if snap.is_dir() else set()
+        if "config.json" not in names:
+            continue
+        idx = next((n for n in names if n.endswith(".index.json")), None)
+        if idx:
+            try:
+                shards = set(json.loads((snap / idx).read_text(encoding="utf-8"))["weight_map"].values())
+                if shards <= names:
+                    return True
+            except Exception:
+                pass
+            continue
+        if any(n.endswith((".safetensors", ".bin")) for n in names):
+            return True
+    return False
+
+
+def is_cached(key):
+    """True when the model's files are on disk (or, for my Q6 model, trained)."""
+    meta = MODELS[key]
+    if meta.get("local"):
+        return q6_trained()
+    if config.MOCK:
+        return key in _mock_cached
+    if key in _loaded or key in _read_marker():
+        return True
+    if all(_repo_on_disk(r) for r in meta["repos"]):
+        _mark_downloaded(key)
+        return True
+    return False
+
+
+def _questions_for(key):
+    return [q for q, keys in sorted(NEEDS.items()) if key in keys]
+
+
+def downloads():
+    """Every model with its download state, for the page's download manager."""
+    with _dl_lock:
+        jobs = {k: dict(v) for k, v in _dl.items()}
+    out = []
+    for key, meta in MODELS.items():
+        job = jobs.get(key, {})
+        cached = is_cached(key)
+        state = job.get("state") or "idle"
+        if cached and state != "downloading":
+            state = "done"
+        out.append({"key": key, "label": meta["label"], "mb": meta["mb"], "qs": _questions_for(key),
+                    "local": bool(meta.get("local")), "cached": cached, "state": state,
+                    "progress": 1.0 if state == "done" else round(job.get("progress", 0.0), 4),
+                    "error": job.get("error"), "finished": job.get("finished")})
+    return out
+
+
+def queue_downloads(keys):
+    with _dl_lock:
+        for key in keys:
+            if key not in MODELS or MODELS[key].get("local"):
+                continue
+            job = _dl.get(key)
+            if job and job["state"] in ("queued", "downloading"):
+                continue
+            if is_cached(key):
+                continue
+            _dl[key] = {"state": "queued", "progress": 0.0, "error": None, "finished": None}
+            _dl_queue.append(key)
+        if _dl_queue and not _dl_worker["alive"]:
+            _dl_worker["alive"] = True
+            threading.Thread(target=_download_worker, daemon=True).start()
+    return downloads()
+
+
+def cancel_download(key):
+    """Take a model out of the queue (one that is already downloading keeps going)."""
+    with _dl_lock:
+        if key in _dl_queue:
+            _dl_queue.remove(key)
+            _dl.pop(key, None)
+    return downloads()
+
+
+def _download_worker():
+    while True:
+        with _dl_lock:
+            if not _dl_queue:
+                _dl_worker["alive"] = False
+                return
+            key = _dl_queue.pop(0)
+            job = _dl[key]
+            job["state"] = "downloading"
+        meta = MODELS[key]
+        try:
+            if config.MOCK:
+                steps = max(15, meta["mb"] // 40)
+                for i in range(steps):
+                    job["progress"] = i / steps
+                    time.sleep(0.25)
+                _mock_cached.add(key)
+            else:
+                repos = meta["repos"]
+                for i, repo in enumerate(repos):
+                    def frac(f, i=i):
+                        job["progress"] = (i + f) / len(repos)
+                    _download(repo, frac)
+                _mark_downloaded(key)
+            job.update(state="done", progress=1.0, finished=time.time())
+        except Exception as e:  # noqa: BLE001
+            job.update(state="error", error=f"{type(e).__name__}: {e}")
